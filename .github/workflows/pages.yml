@@ -1,0 +1,41 @@
+name: Deploy Escape to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: escape-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out the project
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Restore and verify the introduction video
+        run: |
+          cat site/assets/introduction.mp4.part* > site/assets/introduction.mp4
+          echo 'd11af2f41ae3902e5796b99f26ab56ce843178137f1a7739094a29652736124d  site/assets/introduction.mp4' | sha256sum --check
+          rm site/assets/introduction.mp4.part*
+      - name: Upload the website
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
