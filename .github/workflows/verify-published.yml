@@ -1,0 +1,102 @@
+name: Verify published Escape pages
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/verify-published.yml'
+permissions: {}
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Install browser test runner
+        run: npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/escape-check" playwright
+      - name: Check published presentation and game
+        run: |
+          NODE_PATH="$RUNNER_TEMP/escape-check/node_modules" node <<'NODE'
+          const assert = require('node:assert/strict');
+          const { chromium } = require('playwright');
+          const root = 'https://howie719.github.io/escape/';
+
+          async function open(page, url) {
+            for (let attempt = 0; attempt < 6; attempt++) {
+              const response = await page.goto(url, { waitUntil: 'domcontentloaded' });
+              if (response?.ok()) {
+                console.log('PUBLIC HTTP ' + response.status() + ' ' + page.url());
+                return;
+              }
+              if (attempt === 5) throw new Error('Page could not be opened: ' + url + ' (' + response?.status() + ')');
+              await new Promise(resolve => setTimeout(resolve, 4000));
+            }
+          }
+
+          async function check() {
+            const browser = await chromium.launch({ channel: 'chrome', headless: true });
+            try {
+              const presentation = await browser.newPage({ viewport: { width: 1366, height: 900 }, reducedMotion: 'reduce' });
+              await open(presentation, root);
+              assert.equal(await presentation.locator('section.slide').count(), 12);
+              const intro = presentation.locator('#intro');
+              await intro.evaluate(video => {
+                video.muted = true;
+                return video.play();
+              }, undefined, { timeout: 20000 });
+              await presentation.waitForFunction(() => document.querySelector('#intro').currentTime > 0.25, null, { timeout: 15000 });
+              const duration = await intro.evaluate(video => {
+                video.pause();
+                return video.duration;
+              });
+              assert(duration > 100 && duration < 115, 'Unexpected intro duration: ' + duration);
+              console.log('PRESENTATION VIDEO PLAYED ' + duration.toFixed(2) + 's');
+              await presentation.locator('#next').click();
+              await presentation.locator('section.slide[data-page="2"]:not([hidden])').waitFor({ state: 'visible' });
+              await presentation.getByRole('link', { name: 'B2 demo', exact: true }).click();
+              await presentation.locator('#optional-prototype[open]').waitFor({ state: 'visible' });
+              await presentation.locator('#demo-board [data-move="B3"]').click();
+              await presentation.locator('#demo-board [data-move="C2"]').click();
+              await presentation.locator('#demo-board [data-square="B2"].refreshed').waitFor({ state: 'visible' });
+              console.log('PRESENTATION PASSED 12 screens, navigation, B2 card refresh');
+
+              const game = await browser.newPage({ viewport: { width: 1366, height: 900 }, reducedMotion: 'reduce' });
+              await open(game, root + 'game/');
+              await game.locator('#dealRoles').click();
+              await game.locator('#enterBoard').waitFor({ state: 'visible', timeout: 15000 });
+              assert.equal(await game.locator('#roleDeck .identity-card').count(), 4);
+              await game.locator('#enterBoard').click();
+              await game.locator('#board button.cell').first().waitFor({ state: 'visible' });
+              assert.equal(await game.locator('#board button.cell').count(), 25);
+              const firstPlayer = await game.locator('#activeName').textContent();
+              const glbResponse = game.waitForResponse(
+                response => response.url().startsWith(root + 'assets/runtime/models/') && response.url().endsWith('.glb'),
+                { timeout: 20000 }
+              ).then(response => [response.status(), response.url()], () => null);
+              await game.locator('#board button.can-move').first().click();
+              await game.locator('#room3d[open][data-stage="scene"]').waitFor({ state: 'visible', timeout: 20000 });
+              await game.locator('#rollDice').click();
+              await game.locator('#room3d[data-stage="result"]').waitFor({ state: 'visible', timeout: 15000 });
+              await game.locator('#executeEffect').click();
+              await game.locator('#room3d').waitFor({ state: 'hidden', timeout: 15000 });
+              await game.locator('#endTurn').click();
+              const nextPlayer = await game.locator('#activeName').textContent();
+              assert(firstPlayer && nextPlayer && firstPlayer !== nextPlayer, 'The next player did not change');
+              console.log('GAME PASSED 4 identities, 25 squares, move, roll, resolve, next player');
+              const model = await glbResponse;
+              console.log('BROWSER ROOM MODEL ' + JSON.stringify(model));
+
+              const modelNames = ['cyber', 'pool', 'retro', 'urban', 'y2k'];
+              for (const name of modelNames) {
+                const response = await fetch(root + 'assets/runtime/models/' + name + '.glb');
+                assert(response.ok, name + ' model returned HTTP ' + response.status);
+                const glb = Buffer.from(await response.arrayBuffer());
+                assert.equal(glb.toString('ascii', 0, 4), 'glTF', name + ' does not have a GLB header');
+                assert.equal(glb.readUInt32LE(4), 2, name + ' has an unexpected GLB version');
+                assert.equal(glb.readUInt32LE(8), glb.length, name + ' GLB is incomplete');
+              }
+              console.log('MODEL FILES PASSED 5 complete public GLBs');
+            } finally {
+              await browser.close();
+            }
+          }
+          check().catch(error => { console.error(error); process.exitCode = 1; });
+          NODE
