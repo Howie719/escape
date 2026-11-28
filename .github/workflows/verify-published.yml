@@ -59,6 +59,7 @@ jobs:
               console.log('PRESENTATION PASSED 12 screens, navigation, B2 card refresh');
 
               const game = await browser.newPage({ viewport: { width: 1366, height: 900 }, reducedMotion: 'reduce' });
+              game.setDefaultTimeout(15000);
               await open(game, root + 'game/');
               await game.locator('#dealRoles').click();
               await game.locator('#enterBoard').waitFor({ state: 'visible', timeout: 15000 });
@@ -73,8 +74,11 @@ jobs:
               ).then(response => [response.status(), response.url()], () => null);
               await game.locator('#board button.can-move').first().click();
               await game.locator('#room3d[open][data-stage="scene"]').waitFor({ state: 'visible', timeout: 20000 });
-              await game.locator('#rollDice').click();
+              await game.locator('#room3d .dice-stage[aria-disabled="false"]').click();
               await game.locator('#room3d[data-stage="result"]').waitFor({ state: 'visible', timeout: 15000 });
+              if (await game.locator('#roomTarget').isVisible()) {
+                await game.locator('#roomTarget').selectOption({ index: 0 });
+              }
               await game.locator('#executeEffect').click();
               await game.locator('#room3d').waitFor({ state: 'hidden', timeout: 15000 });
               await game.locator('#endTurn').click();
